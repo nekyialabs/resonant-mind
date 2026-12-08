@@ -154,7 +154,7 @@ See [SECURITY.md](SECURITY.md) for reporting.
 
 ## License
 
-Codependent AI Source-Available License. Personal, educational, and non-commercial use is permitted; commercial use requires a license. See [LICENSE](LICENSE).
+Nekyia Labs Source-Available License. Personal, educational, and non-commercial use is permitted; commercial use requires a license. See [LICENSE](LICENSE).
 
 ## Provenance
 

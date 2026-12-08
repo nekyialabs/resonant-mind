@@ -6,6 +6,7 @@ Resonant Mind is a Postgres-backed cognitive substrate shaped through long-runni
 
 - Bug reports and proposals: [GitHub Issues](https://github.com/nekyialabs/resonant-mind/issues)
 - Questions: [GitHub Discussions](https://github.com/nekyialabs/resonant-mind/discussions)
+- Everything else: [hello@nekyialabs.com](mailto:hello@nekyialabs.com)
 
 ## Before opening a PR
 
@@ -79,4 +80,4 @@ docs/                architecture, migration evidence, merge-damage check, embed
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the [Codependent AI Source-Available License](LICENSE) and subject to its contribution terms.
+By contributing, you agree that your contributions will be licensed under the [Nekyia Labs Source-Available License](LICENSE) and subject to its contribution terms.
