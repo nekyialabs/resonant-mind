@@ -13,7 +13,7 @@
 
 **Do not open a public issue for security vulnerabilities.**
 
-DM us on [X (@codependent_ai)](https://x.com/codependent_ai) or message the [Telegram channel](https://t.me/+xSE1P_qFPgU4NDhk) with:
+Email [hello@nekyialabs.com](mailto:hello@nekyialabs.com), DM us on [X (@mary_nekyia)](https://x.com/mary_nekyia), or message the [Telegram channel](https://t.me/+xSE1P_qFPgU4NDhk) with:
 - Description of the vulnerability
 - Steps to reproduce
 - Impact assessment (what an attacker could do)
