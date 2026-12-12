@@ -35,7 +35,7 @@ describe('wrangler\'s d1_migrations table in a d1-export source', () => {
     expect(details.tables).toHaveLength(16);
     expect(details.tables.map((table) => table.name)).not.toContain('d1_migrations');
     expect(details.tables.every((table) => table.row_count === '0')).toBe(true);
-    expect(details.d1_migrations_set_aside).toEqual({ table: 'd1_migrations', applied: STOCK_NAMES });
+    expect(details.d1_migrations_set_aside).toEqual({ table: 'd1_migrations', variant: 'current', applied: STOCK_NAMES });
     expect(runCli(['inspect-source', '--source-kind', 'd1-export', '--source', STOCK, '--report', file('stock-human.json')]).stdout).toMatch(/^inspect-source: supported d1-export; tables=16; rows=0;/u);
   });
 
@@ -72,11 +72,29 @@ describe('wrangler\'s d1_migrations table in a d1-export source', () => {
     expect(JSON.stringify(result.report.details.catalog_diff)).toContain('d1_migrations');
   });
 
+  // Older wrangler releases created the table without NOT NULL on applied_at (issue #31): a stock export of a D1
+  // migrated with one of them is still wrangler's table, and the report says which shape it was in.
+  it('sets aside the table an older wrangler wrote, with a nullable applied_at, and records that shape', () => {
+    const older = stockText()
+      .replace(/CREATE TABLE IF NOT EXISTS "d1_migrations"\([\s\S]*?\n\);/u, 'CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);')
+      .replace("VALUES(3,'0003_graph_health.sql','2026-11-10 13:39:20');", "VALUES(3,'0003_graph_health.sql','2026-11-10 13:39:20');\nINSERT INTO \"d1_migrations\" (\"id\",\"name\",\"applied_at\") VALUES(4,'postgres.sql','2026-11-10 13:39:21');")
+      .replace("VALUES('d1_migrations',3);", "VALUES('d1_migrations',4);");
+    expect(older, 'the variant must change the DDL').toContain('applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);');
+    writeFileSync(file('older-wrangler.sql'), older);
+    const result = inspect('d1-export', file('older-wrangler.sql'), 'older-wrangler.json');
+    expect(result.status, result.output).toBe(0);
+    expect(result.report.status).toBe('succeeded');
+    expect(result.report.details.catalog_match).toBe(true);
+    expect(result.report.details.tables.map((table) => table.name)).not.toContain('d1_migrations');
+    expect(result.report.details.d1_migrations_set_aside).toEqual({ table: 'd1_migrations', variant: 'nullable-applied-at', applied: [...STOCK_NAMES, 'postgres.sql'] });
+  });
+
   // Each variant is one change to wrangler's table. A table named d1_migrations that is not exactly wrangler's is
   // somebody's own table: it is not set aside, so it stays in the catalog and is drift.
   const WRONG = {
     'a missing UNIQUE on name': ['name       TEXT UNIQUE', 'name       TEXT'],
-    'a nullable applied_at': ['TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL', 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'],
+    'a nullable applied_at with a different default': ['DEFAULT CURRENT_TIMESTAMP NOT NULL', "DEFAULT ''"],
+    'a NOT NULL name': ['name       TEXT UNIQUE', 'name       TEXT UNIQUE NOT NULL'],
     'a different default': ['DEFAULT CURRENT_TIMESTAMP NOT NULL', "DEFAULT '' NOT NULL"],
     'a different type on name': ['name       TEXT UNIQUE', 'name       INTEGER UNIQUE'],
     'no AUTOINCREMENT': ['INTEGER PRIMARY KEY AUTOINCREMENT', 'INTEGER PRIMARY KEY'],
@@ -119,7 +137,7 @@ describe('wrangler\'s d1_migrations table in a d1-export source', () => {
   it('the adapter lists the applied names in order, and the table cannot be streamed or counted', async () => {
     const adapter = createD1ExportAdapter({ source: STOCK });
     try {
-      expect(adapter.wranglerMigrations()).toEqual({ table: 'd1_migrations', applied: STOCK_NAMES });
+      expect(adapter.wranglerMigrations()).toEqual({ table: 'd1_migrations', variant: 'current', applied: STOCK_NAMES });
       expect(adapter.catalog().tables.map((table) => table.name)).not.toContain('d1_migrations');
       await adapter.beginSnapshot();
       await expect((async () => { for await (const _row of adapter.streamTable('d1_migrations')) { /* never */ } })()).rejects.toMatchObject({ code: 'RMIG-E-SOURCE-FINGERPRINT' });

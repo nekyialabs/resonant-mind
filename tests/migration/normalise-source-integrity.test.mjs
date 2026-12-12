@@ -44,8 +44,8 @@ describe('normalise-source never reports success while data changed or went miss
     expect(existsSync(paths.setAside)).toBe(false);
     // the table, column, row keys and the two typeofs; the row that was an integer already is not listed
     expect(reportOf(paths).unresolved).toEqual([{ type: 'value-changed-by-copy', table: 'co_surfacing', column: 'co_count', source_typeof: 'text', output_typeof: 'integer', count: 2, ids: [1, 2] }]);
-    // never the values
-    const text = readFileSync(paths.report, 'utf8');
+    // never the values (sha256 digests are hex and can hold '007' by chance, so they are left out of the check)
+    const text = readFileSync(paths.report, 'utf8').replaceAll(/\b[0-9a-f]{64}\b/gu, '<sha256>');
     expect(text).not.toContain('007');
     expect(text).not.toContain('20260520');
   });

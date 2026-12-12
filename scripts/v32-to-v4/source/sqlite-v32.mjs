@@ -64,34 +64,41 @@ function buildCatalog(db) {
 }
 
 // The bookkeeping table `wrangler d1 migrations apply` creates in every D1 database, so every `wrangler d1
-// export` carries it. It is not part of v3.2 and holds no memory. Only its exact DDL is recognised; a table
-// of that name in any other shape is not set aside, so it stays in the catalog and counts as drift.
+// export` carries it. It is not part of v3.2 and holds no memory. Only wrangler's exact DDL is recognised, in
+// each shape wrangler has written it; a table of that name in any other shape is not set aside, so it stays in
+// the catalog and counts as drift.
 export const WRANGLER_MIGRATIONS_TABLE = 'd1_migrations';
-const WRANGLER_MIGRATIONS_DDL = 'CREATE TABLE "d1_migrations"(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)';
+// Each shape wrangler is known to have created, by the name the inspect report records. Older wrangler
+// releases wrote `applied_at` without NOT NULL (issue #31); the table is otherwise the same.
+const WRANGLER_MIGRATIONS_SHAPES = {
+  current: 'CREATE TABLE "d1_migrations"(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)',
+  'nullable-applied-at': 'CREATE TABLE "d1_migrations"(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)',
+};
 
-function wranglerMigrationsShape() {
+function wranglerMigrationsShape(ddl) {
   const reference = new DatabaseSync(':memory:');
   try {
-    reference.exec(WRANGLER_MIGRATIONS_DDL);
+    reference.exec(ddl);
     return buildCatalog(reference).tables[0];
   } finally { reference.close(); }
 }
 
-// True when `d1_migrations` is exactly wrangler's table: the same columns, types, nullability, defaults,
-// key and unique constraint (compared against a table built from wrangler's own DDL), AUTOINCREMENT, and
-// nothing else attached to it (no extra index, trigger or foreign key).
-function isWranglerMigrationsTable(db, catalogTable) {
-  if (catalogTable === undefined) return false;
+// The name of the wrangler shape `d1_migrations` is in, or null when it is not exactly one of them: the same
+// columns, types, nullability, defaults, key and unique constraint (compared against a table built from
+// wrangler's own DDL), AUTOINCREMENT, and nothing else attached to it (no extra index, trigger or foreign key).
+function wranglerMigrationsVariant(db, catalogTable) {
+  if (catalogTable === undefined) return null;
   // the fingerprint cannot see a CHECK, a collation or a generated column: a table with any of them is not wrangler's
-  if (sourceGuardFindings(db, { tables: [WRANGLER_MIGRATIONS_TABLE] }).length > 0) return false;
-  const reference = wranglerMigrationsShape();
+  if (sourceGuardFindings(db, { tables: [WRANGLER_MIGRATIONS_TABLE] }).length > 0) return null;
   const strip = (table) => ({ ...table, unique_constraints: table.unique_constraints.map(({ name: _name, ...rest }) => rest) });
-  if (canonicalJson(strip(catalogTable)) !== canonicalJson(strip(reference))) return false;
+  const seen = canonicalJson(strip(catalogTable));
+  const variant = Object.keys(WRANGLER_MIGRATIONS_SHAPES).find((name) => canonicalJson(strip(wranglerMigrationsShape(WRANGLER_MIGRATIONS_SHAPES[name]))) === seen);
+  if (variant === undefined) return null;
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(WRANGLER_MIGRATIONS_TABLE);
-  if (!/\bAUTOINCREMENT\b/iu.test(String(row?.sql ?? ''))) return false;
+  if (!/\bAUTOINCREMENT\b/iu.test(String(row?.sql ?? ''))) return null;
   // an index made with CREATE INDEX (sql is not null), a trigger or a view on it is something wrangler never writes
   const attached = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE tbl_name = ? AND sql IS NOT NULL AND type <> 'table'").get(WRANGLER_MIGRATIONS_TABLE).n;
-  return attached === 0;
+  return attached === 0 ? variant : null;
 }
 
 export class SqliteV32Adapter {
@@ -117,7 +124,7 @@ export class SqliteV32Adapter {
   #allowAnyTables;
   #setAsideWrangler;
   #wranglerChecked = false;
-  #wranglerSetAside = false;
+  #wranglerVariant = null;
   #initial;
   #snapshot;
   #closed;
@@ -126,20 +133,20 @@ export class SqliteV32Adapter {
     return { kind: this.tempDirectory ? 'd1-export' : 'sqlite', source_path: this.sourcePath, source_sha256: this.#initial.hash, size: this.#initial.size, mtime_ms: this.#initial.mtimeMs };
   }
 
-  // Whether wrangler's own d1_migrations table is present, in exactly its shape, and so set aside.
-  #wranglerSetAsideNow(full) {
-    if (!this.#setAsideWrangler) return false;
+  // Which of wrangler's shapes its own d1_migrations table is in, and so set aside; null when it is not.
+  #wranglerVariantNow(full) {
+    if (!this.#setAsideWrangler) return null;
     if (!this.#wranglerChecked) {
-      this.#wranglerSetAside = isWranglerMigrationsTable(this.#db, full.tables.find(({ name }) => name === WRANGLER_MIGRATIONS_TABLE));
+      this.#wranglerVariant = wranglerMigrationsVariant(this.#db, full.tables.find(({ name }) => name === WRANGLER_MIGRATIONS_TABLE));
       this.#wranglerChecked = true;
     }
-    return this.#wranglerSetAside;
+    return this.#wranglerVariant;
   }
 
   // The catalog the fingerprint is compared with: without wrangler's bookkeeping table when that is set aside.
   catalog() {
     const full = buildCatalog(this.#db);
-    if (!this.#wranglerSetAsideNow(full)) return full;
+    if (this.#wranglerVariantNow(full) === null) return full;
     return { ...full, tables: full.tables.filter(({ name }) => name !== WRANGLER_MIGRATIONS_TABLE) };
   }
 
@@ -149,11 +156,13 @@ export class SqliteV32Adapter {
   }
 
   // The migrations wrangler recorded as applied (oldest first), or null when the table is absent, is not in
-  // wrangler's exact shape, or this is not a d1-export source. Names only; it is never exported or counted.
+  // one of wrangler's exact shapes, or this is not a d1-export source. Names only, with the shape it was in
+  // (`current`, or `nullable-applied-at` from an older wrangler); it is never exported or counted.
   wranglerMigrations() {
-    if (!this.#wranglerSetAsideNow(buildCatalog(this.#db))) return null;
+    const variant = this.#wranglerVariantNow(buildCatalog(this.#db));
+    if (variant === null) return null;
     const applied = this.#db.prepare(`SELECT name FROM "${WRANGLER_MIGRATIONS_TABLE}" ORDER BY id`).all().map(({ name }) => name);
-    return { table: WRANGLER_MIGRATIONS_TABLE, applied };
+    return { table: WRANGLER_MIGRATIONS_TABLE, variant, applied };
   }
 
   beginSnapshot() {
