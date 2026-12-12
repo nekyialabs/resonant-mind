@@ -9,6 +9,7 @@ All notable changes to Resonant Mind. Previously released as "Mind Cloud" (v1.0â
 ### Fixed
 
 - **A D1 export whose `d1_migrations` table was made by an older wrangler is no longer refused** (#31). Older wrangler releases created the table with `applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`, without `NOT NULL`. `inspect-source` only set aside the current shape, so a stock export of a D1 migrated with an older wrangler was refused with `RMIG-E-SOURCE-FINGERPRINT`, the table showing up in `catalog_diff`. Both shapes are now set aside, and `details.d1_migrations_set_aside` records which one it saw as `variant` (`current` or `nullable-applied-at`). Any other table of that name is still drift. Reported by amanda-bolton.
+- **The re-embedding plan now matches what the v4 Worker embeds** (#32). `plan-reembed` planned jobs for `identity`, `threads`, `context_entries` and other tables that v4 never writes a vector for, and none for entities, which it does. It now plans exactly entities, observations, journals and images, and each job names the vector id v4 uses (`vector_id`: `entity-{id}`, `obs-{entity_id}-{id}`, `journal-{id}`, `img-{id}`). A plan made by 4.2.0 is refused by `validate`: run `plan-reembed` again and rewrite the receipts against the new job ids. Vectors already written stay valid. Reported by togetherspeed786-sys.
 
 ## [4.2.0] â€” 2026-11-16
 
