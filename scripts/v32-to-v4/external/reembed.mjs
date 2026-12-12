@@ -4,7 +4,26 @@ import { FORMAT_VERSION } from '../lib/contracts.mjs';
 import { MigrationRefusal } from '../lib/refusal.mjs';
 
 const VECTOR_KEYS = new Set(['embedding', 'vector', 'values', 'embedding_vector']);
-const SEARCHABLE_TABLES = new Set(['observations', 'observation_versions', 'threads', 'context_entries', 'identity', 'journals', 'consolidation_groups', 'tensions', 'archive', 'search_text']);
+/**
+ * The rows a v4 Worker keeps a vector for, and the vector id it writes for each. The plan holds a job for
+ * exactly these and no others, so a complete receipt set means "every vector the Worker would have written
+ * exists", nothing more and nothing less. Keep this in step with the `VECTORS.upsert` calls in `src/`:
+ *  - entities      `entity-{id}`              (src/legacy-tools/write.ts, entity.ts)
+ *  - observations  `obs-{entity_id}-{id}`     (src/legacy-tools/write.ts, http/handlers/observations.ts)
+ *  - journals      `journal-{id}`             (src/legacy-tools/write.ts, edit.ts)
+ *  - images        `img-{id}`                 (src/legacy-tools/store-image.ts; planned as image jobs below)
+ * Dreams (`dream-{id}`) are not migrated from v3.2, and the Worker's own sweep embeds any dream whose
+ * vectorized_at is NULL. The Worker writes no vector for identity, threads, context entries, tensions,
+ * observation versions or any other table, so they are not planned: a receipt for them would attest work
+ * that has no place in the target.
+ */
+const EMBEDDED_TABLES = new Map([
+  ['entities', (row) => `entity-${row.id}`],
+  ['observations', (row) => `obs-${row.entity_id}-${row.id}`],
+  ['journals', (row) => `journal-${row.id}`],
+]);
+/** @deprecated kept for callers of 4.2.0; the set of tables the plan embeds. */
+const SEARCHABLE_TABLES = new Set(EMBEDDED_TABLES.keys());
 function withoutVectors(value) { if (Array.isArray(value)) return value.map(withoutVectors); if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([key]) => !VECTOR_KEYS.has(key)).map(([key, child]) => [key, withoutVectors(child)])); return value; }
 function rowId(row, index) { return row.id ?? row.key ?? row.uuid ?? index; }
 function contentFor(table, row) { return withoutVectors({ table, row }); }
@@ -12,11 +31,11 @@ function jobFor(table, row, index, modality, migrationId, extra = {}) { const ta
 export function buildReembedPlan({ rows, members, relational, images = [], migrationId, bundleManifestSha256, compiledPolicySha256 } = {}) {
   if (typeof migrationId !== 'string' || migrationId.length === 0) throw new TypeError('buildReembedPlan requires migrationId.');
   const source = members ?? relational?.members ?? rows ?? {}; const jobs = [];
-  for (const [table, values] of Object.entries(source)) if (SEARCHABLE_TABLES.has(table) && Array.isArray(values)) values.forEach((row, index) => jobs.push(jobFor(table, row, index, 'text', migrationId)));
+  for (const [table, values] of Object.entries(source)) { const vectorId = EMBEDDED_TABLES.get(table); if (vectorId && Array.isArray(values)) values.forEach((row, index) => jobs.push(jobFor(table, row, index, 'text', migrationId, { vector_id: vectorId(row) }))); }
   const imageRows = Array.isArray(images) ? images : images?.entries; if (Array.isArray(imageRows)) for (const entry of imageRows) {
     const id = entry.linked_target_ids?.image_id ?? entry.target_id ?? entry.target_key;
     const imageContent = { source_logical_path: entry.source_logical_path, target_key: entry.target_key, ...(entry.expected_sha256 === undefined ? {} : { expected_sha256: entry.expected_sha256 }), ...(entry.expected_size === undefined ? {} : { expected_size: entry.expected_size }), ...(entry.expected_mime === undefined ? {} : { expected_mime: entry.expected_mime }) };
-    const imageExtra = { source_logical_path: entry.source_logical_path, target_key: entry.target_key };
+    const imageExtra = { vector_id: `img-${id}`, source_logical_path: entry.source_logical_path, target_key: entry.target_key };
     if (entry.expected_sha256 !== undefined) imageExtra.object_sha256 = entry.expected_sha256;
     if (entry.expected_size !== undefined) imageExtra.object_size = entry.expected_size;
     if (entry.expected_mime !== undefined) imageExtra.object_mime = entry.expected_mime;
@@ -82,5 +101,5 @@ export function validateReembedReceipts({ plan, receipts, targetRows, expectedMo
   const result = { complete: problems.length === 0, status: problems.length === 0 ? 'complete' : 'incomplete', expected_jobs: plan.jobs.length, completed_jobs: completed.length, problems, receipts_sha256: canonicalSha256(rows) };
   if (!result.complete) throw refuse('Re-embedding receipts do not prove complete, unchanged target content.', { problems: problems.map(({ reason }) => reason) }); return result;
 }
-export { SEARCHABLE_TABLES, contentFor, planHash };
+export { EMBEDDED_TABLES, SEARCHABLE_TABLES, contentFor, planHash };
 export const planReembed = buildReembedPlan;

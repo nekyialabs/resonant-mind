@@ -42,7 +42,7 @@ The bundle is deterministic and every transformed row is bound to a `migration_i
 - **NULLs that v4 fills in:** v3.2 lets `entities.created_at`, `entities.updated_at`, `entities.salience` and `entities.primary_context` be NULL. v4's own entity routing trigger replaces a NULL `created_at` or `updated_at` with the *import time*, a NULL `salience` with `'active'` and a NULL `primary_context` with `'default'`, in `people`/`nodes`. The migrator does not choose this; it records every case as a `null-replaced-by-v4-default` entry in the loss and audit report (one per row and field), carries it into the dry-run and validation reports, and `validate` checks that the target holds exactly that default (for the timestamps, exactly the import transaction's time, read from the importer's own receipt record) and that every recorded case is visible in the target.
 - **Fields without a released target:** Values such as v3 observation access/validity/supersession fields and other dropped fields are listed in the audit report with a reason. They are not silently erased from the accounting of loss.
 - **Images:** Image metadata rows and references are transformed after ID decisions. Local image files can be copied through the filesystem adapter, which fingerprints each object it copies (v3.2 stores no hash, size or MIME type for an image, so the tool is the one that observes them). Existing R2 objects require an independent operator/provider transfer and a signed receipt that carries the SHA-256, size and MIME type the operator observed for every object; metadata migration does not prove object availability.
-- **Vectors:** Old v3 embedding vectors and external Vectorize state are inventoried and discarded from the target payload. They are never copied into v4 `embeddings` or a vector index. The tool produces a re-embedding job plan for transformed searchable text and image records. Provider execution and receipt production remain external. Until receipts validate, the state is `data-imported-not-search-ready`, not complete.
+- **Vectors:** Old v3 embedding vectors and external Vectorize state are inventoried and discarded from the target payload. They are never copied into v4 `embeddings` or a vector index. The tool produces a re-embedding job plan for exactly the rows a v4 Worker keeps a vector for: entities, observations, journals and images. Provider execution and receipt production remain external. Until receipts validate, the state is `data-imported-not-search-ready`, not complete.
 
 ## Backup and restore rehearsal
 
@@ -313,7 +313,18 @@ node scripts/v32-to-v4/cli.mjs plan-reembed \
   --compiled-policy-sha256 <compiled-policy-sha256>
 ```
 
-The provider/network job is external. Do not claim readiness until every planned job has a receipt, or a reviewed defer decision reports `data-imported-not-search-ready`.
+The provider/network job is external. Do not claim readiness until every planned job has a receipt. There is no separate defer decision: if you do not supply re-embedding receipts to `validate`, the state stays `data-imported-not-search-ready`, and that is how a deferral is recorded.
+
+**What is planned, and the vector each job stands for.** The plan holds one job per row a v4 Worker writes a vector for, and nothing else. Each job names the vector id the Worker uses (`vector_id`), so an executor writes the vector where v4 search will find it:
+
+| Table | `vector_id` | Text the Worker embeds |
+|---|---|---|
+| `entities` | `entity-{id}` | `{name} is a {entity_type}. Context: {primary_context}` |
+| `observations` | `obs-{entity_id}-{id}` | `{entity name}: {content}` |
+| `journals` | `journal-{id}` | the journal's `content` |
+| `images` (image jobs) | `img-{id}` | the image, as `store-image` embeds it |
+
+Identity, threads, context entries, tensions, observation versions and the other tables get no job, because v4 writes no vector for them. Dreams are not migrated from v3.2. Builds before this fix planned jobs for some of those tables and none for entities; a plan made by such a build is refused by `validate` (`reembed-plan-not-derived-from-imported-rows`), so run `plan-reembed` again. Receipts for the jobs that are still planned must be rewritten against the new plan's job ids and `plan_sha256`, but the vectors already written for them stay valid.
 
 **What the re-embedding receipts can and cannot prove.** `validate` holds the receipts to the embedding model you state with `--embedding-model <model>` (required with `--reembed-receipts`; the model a v4 deployment embeds with is `MODEL` in `src/embeddings.ts`, `gemini-embedding-2-preview` in this release) and to the dimension of the target's own `embeddings.embedding` column, which `validate` reads from the target (`vector(768)`). Receipts for another model or dimension, receipts that disagree with each other, and receipts for rows that changed or are gone are findings. A receipt for an image job must also name the object that was embedded (`object_sha256`, `source_sha256`, `object_size`, `object_mime`, with the job's `source_logical_path` and `target_key`), and it must be the object that was copied: the plan's values where the plan states them (a v3.2 job states none, so its `object_*` fields are `null`), otherwise the fingerprint of the validated image copy. An image job cannot be verified without that image evidence (reason `object-binding-unverifiable`), so supply the image evidence in the same `validate` run. Even when all of that holds, re-embedding is **attested, not observed**: the tool cannot see the provider's work or the vectors, and the report says so (`reembed.basis: receipts-attested`, `observed_by_tool: false`).
 
