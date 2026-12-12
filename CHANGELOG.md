@@ -4,6 +4,12 @@ All notable changes to Resonant Mind. Previously released as "Mind Cloud" (v1.0â
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **A D1 export whose `d1_migrations` table was made by an older wrangler is no longer refused** (#31). Older wrangler releases created the table with `applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP`, without `NOT NULL`. `inspect-source` only set aside the current shape, so a stock export of a D1 migrated with an older wrangler was refused with `RMIG-E-SOURCE-FINGERPRINT`, the table showing up in `catalog_diff`. Both shapes are now set aside, and `details.d1_migrations_set_aside` records which one it saw as `variant` (`current` or `nullable-applied-at`). Any other table of that name is still drift. Reported by amanda-bolton.
+
 ## [4.2.0] â€” 2026-11-16
 
 **Auto-supersede no longer retires long memories on its own (#28), and bond warmth follows what is logged about a person (#27).** No schema change and no migration. If your mind has long, narrative observations, run `npm run check:supersede` (read-only) after upgrading; see below.
